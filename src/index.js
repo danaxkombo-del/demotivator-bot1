@@ -12,6 +12,26 @@ const captions = [
   "Зато будет что вспомнить."
 ];
 
+let fontPromise;
+
+async function getFontBuffer() {
+  if (!fontPromise) {
+    fontPromise = (async () => {
+      const response = await fetch(
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto%5Bwdth%2Cwght%5D.ttf"
+      );
+
+      if (!response.ok) {
+        throw new Error("Не удалось загрузить шрифт Roboto");
+      }
+
+      return new Uint8Array(await response.arrayBuffer());
+    })();
+  }
+
+  return fontPromise;
+}
+
 function escapeXml(value) {
   return String(value).replace(/[<>&'"]/g, c => ({
     "<": "&lt;",
@@ -22,7 +42,7 @@ function escapeXml(value) {
   })[c]);
 }
 
-function wrapText(text, maxLength = 38) {
+function wrapText(text, maxLength = 40) {
   const words = text.split(/\s+/);
   const lines = [];
   let line = "";
@@ -39,14 +59,24 @@ function wrapText(text, maxLength = 38) {
   }
 
   if (line) lines.push(line);
-  return lines.slice(0, 4);
+
+  if (lines.length > 5) {
+    lines.length = 5;
+    lines[4] = lines[4].slice(0, 36) + "...";
+  }
+
+  return lines;
 }
 
 function toBase64(bytes) {
   let binary = "";
+
   for (let i = 0; i < bytes.length; i += 8192) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    binary += String.fromCharCode(
+      ...bytes.subarray(i, i + 8192)
+    );
   }
+
   return btoa(binary);
 }
 
@@ -60,7 +90,9 @@ async function tg(token, method, params = null) {
 
   if (!response.ok || !data.ok) {
     console.error("TELEGRAM ERROR:", method, data);
-    throw new Error(`${method}: ${data.description || response.status}`);
+    throw new Error(
+      `${method}: ${data.description || response.status}`
+    );
   }
 
   return data.result;
@@ -68,6 +100,7 @@ async function tg(token, method, params = null) {
 
 async function sendText(token, chatId, text, replyId) {
   const form = new FormData();
+
   form.append("chat_id", String(chatId));
   form.append("text", text);
 
@@ -103,11 +136,13 @@ async function makeFrame(token, message, customText) {
   const file = await tg(
     token,
     "getFile",
-    new URLSearchParams({ file_id: photo.file_id })
+    new URLSearchParams({
+      file_id: photo.file_id
+    })
   );
 
   if (!file.file_path) {
-    throw new Error("Не удалось получить путь к фотографии");
+    throw new Error("Не удалось получить фотографию");
   }
 
   const downloaded = await fetch(
@@ -118,73 +153,104 @@ async function makeFrame(token, message, customText) {
     throw new Error("Не удалось скачать фотографию");
   }
 
-  const bytes = new Uint8Array(await downloaded.arrayBuffer());
+  const bytes = new Uint8Array(
+    await downloaded.arrayBuffer()
+  );
+
   const base64 = toBase64(bytes);
 
   const captionText = customText ||
     captions[Math.floor(Math.random() * captions.length)];
 
   const lines = wrapText(captionText);
-  const textSvg = lines.map((line, index) =>
-    `<tspan x="500" dy="${index === 0 ? 0 : 48}">${escapeXml(line)}</tspan>`
-  ).join("");
+
+  const textSvg = lines.map((line, index) => `
+    <tspan x="500" dy="${index === 0 ? 0 : 42}">
+      ${escapeXml(line)}
+    </tspan>
+  `).join("");
 
   const svg = `
   <svg xmlns="http://www.w3.org/2000/svg"
        xmlns:xlink="http://www.w3.org/1999/xlink"
-       width="1000" height="1250" viewBox="0 0 1000 1250">
+       width="1000"
+       height="1250"
+       viewBox="0 0 1000 1250">
 
     <rect width="1000" height="1250" fill="#050505"/>
 
-    <rect x="45" y="45" width="910" height="910"
-          fill="none" stroke="white" stroke-width="5"/>
+    <rect x="45" y="45"
+          width="910" height="910"
+          fill="none"
+          stroke="white"
+          stroke-width="5"/>
 
-    <image x="60" y="60" width="880" height="880"
+    <image x="60" y="60"
+           width="880"
+           height="880"
            xlink:href="data:image/jpeg;base64,${base64}"
            preserveAspectRatio="xMidYMid meet"/>
 
-    <text x="500" y="1030"
+    <text x="500"
+          y="990"
           text-anchor="middle"
-          fill="white"
-          font-family="Arial, sans-serif"
-          font-size="38"
-          font-weight="bold">
+          fill="#ffffff"
+          font-family="Roboto"
+          font-size="36"
+          font-weight="700">
       ${textSvg}
     </text>
 
-    <text x="500" y="1200"
+    <text x="500"
+          y="1210"
           text-anchor="middle"
-          fill="#999"
-          font-family="Arial, sans-serif"
+          fill="#aaaaaa"
+          font-family="Roboto"
           font-size="24">
       DEMOTIVATOR
     </text>
+
   </svg>`;
 
-  const resvg = await Resvg.async(svg);
+  const fontBuffer = await getFontBuffer();
+
+  const resvg = await Resvg.async(svg, {
+    font: {
+      fontBuffers: [fontBuffer],
+      defaultFontFamily: "Roboto",
+      sansSerifFamily: "Roboto"
+    }
+  });
 
   try {
     const rendered = resvg.render();
 
     try {
       const png = rendered.asPng();
+
       const form = new FormData();
 
       form.append("chat_id", String(message.chat.id));
+
       form.append(
         "photo",
-        new Blob([png], { type: "image/png" }),
+        new Blob([png], {
+          type: "image/png"
+        }),
         "demotivator.png"
       );
+
       form.append(
         "reply_to_message_id",
         String(original.message_id)
       );
 
       await tg(token, "sendPhoto", form);
+
     } finally {
       rendered.free();
     }
+
   } finally {
     resvg.free();
   }
@@ -197,11 +263,15 @@ export default {
     }
 
     if (request.method !== "POST") {
-      return new Response("Method not allowed", { status: 405 });
+      return new Response("Method not allowed", {
+        status: 405
+      });
     }
 
     if (!env.BOT_TOKEN) {
-      return new Response("BOT_TOKEN is missing", { status: 500 });
+      return new Response("BOT_TOKEN is missing", {
+        status: 500
+      });
     }
 
     let message;
@@ -210,44 +280,54 @@ export default {
       const update = await request.json();
       message = update.message;
 
-      if (!message) return new Response("OK");
+      if (!message || !message.text) {
+        return new Response("OK");
+      }
 
-      if (message.text) {
-        const commandText = message.text.trim();
+      const commandText = message.text.trim();
 
-        const match = commandText.match(
-          /^\/(?:фрейм|frame)(?:@\w+)?(?:\s+([\s\S]*))?$/i
+      const match = commandText.match(
+        /^\/(?:фрейм|frame)(?:@\w+)?(?:\s+([\s\S]*))?$/i
+      );
+
+      if (match) {
+        const customText = (match[1] || "").trim();
+
+        await makeFrame(
+          env.BOT_TOKEN,
+          message,
+          customText
         );
 
-        if (match) {
-          const customText = (match[1] || "").trim();
+      } else if (/^\/start(?:@\w+)?$/i.test(commandText)) {
+        await sendText(
+          env.BOT_TOKEN,
+          message.chat.id,
+          "Привет! Ответь на фотографию командой /фрейм.\n\nБез текста — придумаю подпись сам.\nС текстом — использую твою подпись."
+        );
 
-          await makeFrame(env.BOT_TOKEN, message, customText);
-        } else if (/^\/start(?:@\w+)?$/i.test(commandText)) {
-          await sendText(
-            env.BOT_TOKEN,
-            message.chat.id,
-            "Привет! Ответь на фотографию командой /фрейм.\n\nБез текста — придумаю подпись сам.\nС текстом — поставлю именно твой текст."
-          );
-        } else if (/^\/help(?:@\w+)?$/i.test(commandText)) {
-          await sendText(
-            env.BOT_TOKEN,
-            message.chat.id,
-            "Ответь на фотографию:\n/фрейм — случайная подпись\n/фрейм твой текст — твоя подпись"
-          );
-        }
+      } else if (/^\/help(?:@\w+)?$/i.test(commandText)) {
+        await sendText(
+          env.BOT_TOKEN,
+          message.chat.id,
+          "Ответь на фотографию:\n/фрейм — случайная подпись\n/фрейм твой текст — твоя подпись"
+        );
       }
 
       return new Response("OK");
+
     } catch (error) {
-      console.error("BOT ERROR:", error?.stack || String(error));
+      console.error(
+        "BOT ERROR:",
+        error?.stack || String(error)
+      );
 
       if (message?.chat?.id) {
         try {
           await sendText(
             env.BOT_TOKEN,
             message.chat.id,
-            "Ошибка создания фрейма: " +
+            "Ошибка: " +
               String(error.message || error).slice(0, 300),
             message.message_id
           );
