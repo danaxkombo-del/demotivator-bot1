@@ -11,133 +11,96 @@ const captions = [
   ["Я ВСЁ ПРОДУМАЛ", "Кроме последствий."],
   ["ПОБЕДА", "В параллельной вселенной."],
   ["НАДЕЖДА", "Последней не выдержала."],
-  ["ПЛАН НА ДЕНЬ", "Пережить этот день."]
+  ["ПЛАН НА ДЕНЬ", "Пережить этот день."],
+  ["ЛЕГЕНДА", "Но только в собственных глазах."],
+  ["ВСЁ ИДЁТ ПО ПЛАНУ", "Просто план был плохой."]
 ];
 
 function escapeXml(value) {
-  return String(value).replace(/[<>&'"]/g, (char) => ({
-    "<": "&lt;",
-    ">": "&gt;",
-    "&": "&amp;",
-    "'": "&apos;",
-    '"': "&quot;"
-  })[char]);
+  return String(value).replace(/[<>&'"]/g, c => ({
+    "<": "&lt;", ">": "&gt;", "&": "&amp;",
+    "'": "&apos;", '"': "&quot;"
+  })[c]);
 }
 
 function toBase64(bytes) {
   let binary = "";
-  const chunkSize = 0x8000;
-
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(
-      ...bytes.subarray(i, i + chunkSize)
-    );
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   }
-
   return btoa(binary);
 }
 
-async function telegram(token, method, body) {
+async function tg(token, method, params) {
   const response = await fetch(
     `https://api.telegram.org/bot${token}/${method}`,
-    body ? { method: "POST", body } : {}
+    params ? { method: "POST", body: params } : {}
   );
-
-  const result = await response.json();
-
-  if (!result.ok) {
-    throw new Error(result.description || "Telegram API error");
-  }
-
-  return result.result;
+  const data = await response.json();
+  if (!data.ok) throw new Error(data.description || "Telegram error");
+  return data.result;
 }
 
 async function sendText(token, chatId, text, replyId) {
-  const body = new FormData();
-  body.append("chat_id", String(chatId));
-  body.append("text", text);
-
-  if (replyId) {
-    body.append("reply_to_message_id", String(replyId));
-  }
-
-  return telegram(token, "sendMessage", body);
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("text", text);
+  if (replyId) form.append("reply_to_message_id", String(replyId));
+  return tg(token, "sendMessage", form);
 }
 
-async function makeDemotivator(token, message) {
+async function makeFrame(token, message) {
   const original = message.reply_to_message;
-  const photos = original?.photo;
 
-  if (!photos || photos.length === 0) {
+  if (!original?.photo?.length) {
     await sendText(
       token,
       message.chat.id,
-      "Ответь командой /frame на сообщение с фотографией.",
+      "Ответь командой /frame именно на фотографию.",
       message.message_id
     );
     return;
   }
 
-  const photo = photos[photos.length - 1];
+  const photo = original.photo[original.photo.length - 1];
 
-  const fileInfo = await telegram(
-    token,
-    "getFile",
-    new URLSearchParams({ file_id: photo.file_id })
+  const file = await tg(token, "getFile", {
+    method: "POST",
+    body: new URLSearchParams({ file_id: photo.file_id })
+  });
+
+  const downloaded = await fetch(
+    `https://api.telegram.org/file/bot${token}/${file.file_path}`
   );
 
-  const fileResponse = await fetch(
-    `https://api.telegram.org/file/bot${token}/${fileInfo.file_path}`
-  );
+  if (!downloaded.ok) throw new Error("Не удалось скачать фото");
 
-  if (!fileResponse.ok) {
-    throw new Error("Не удалось скачать фотографию");
-  }
+  const bytes = new Uint8Array(await downloaded.arrayBuffer());
+  const base64 = toBase64(bytes);
 
-  const imageBytes = new Uint8Array(await fileResponse.arrayBuffer());
-  const imageBase64 = toBase64(imageBytes);
-
-  const me = await telegram(token, "getMe");
+  const me = await tg(token, "getMe");
   const username = me.username ? `@${me.username}` : "Telegram Bot";
-
-  const caption = captions[
-    Math.floor(Math.random() * captions.length)
-  ];
+  const caption = captions[Math.floor(Math.random() * captions.length)];
 
   const svg = `
   <svg xmlns="http://www.w3.org/2000/svg"
        xmlns:xlink="http://www.w3.org/1999/xlink"
-       width="1000" height="1250" viewBox="0 0 1000 1250">
-
+       width="1000" height="1250">
     <rect width="1000" height="1250" fill="#050505"/>
-
     <rect x="45" y="45" width="910" height="910"
           fill="none" stroke="white" stroke-width="5"/>
-
-    <rect x="60" y="60" width="880" height="880" fill="#111"/>
-
     <image x="60" y="60" width="880" height="880"
-           xlink:href="data:image/jpeg;base64,${imageBase64}"
+           xlink:href="data:image/jpeg;base64,${base64}"
            preserveAspectRatio="xMidYMid meet"/>
-
-    <text x="500" y="1030"
-          text-anchor="middle"
-          fill="white"
-          font-family="Arial, sans-serif"
-          font-size="55"
+    <text x="500" y="1030" text-anchor="middle"
+          fill="white" font-family="Arial" font-size="55"
           font-weight="bold">${escapeXml(caption[0])}</text>
-
-    <text x="500" y="1090"
-          text-anchor="middle"
-          fill="white"
-          font-family="Arial, sans-serif"
-          font-size="30">${escapeXml(caption[1])}</text>
-
-    <text x="500" y="1200"
-          text-anchor="middle"
-          fill="#999"
-          font-family="Arial, sans-serif"
-          font-size="24">${escapeXml(username)}</text>
+    <text x="500" y="1090" text-anchor="middle"
+          fill="white" font-family="Arial" font-size="30">
+          ${escapeXml(caption[1])}</text>
+    <text x="500" y="1200" text-anchor="middle"
+          fill="#999" font-family="Arial" font-size="24">
+          ${escapeXml(username)}</text>
   </svg>`;
 
   const resvg = await Resvg.async(svg);
@@ -147,20 +110,17 @@ async function makeDemotivator(token, message) {
 
     try {
       const png = rendered.asPng();
+      const form = new FormData();
 
-      const body = new FormData();
-      body.append("chat_id", String(message.chat.id));
-      body.append(
+      form.append("chat_id", String(message.chat.id));
+      form.append(
         "photo",
         new Blob([png], { type: "image/png" }),
         "demotivator.png"
       );
-      body.append(
-        "reply_to_message_id",
-        String(original.message_id)
-      );
+      form.append("reply_to_message_id", String(original.message_id));
 
-      await telegram(token, "sendPhoto", body);
+      await tg(token, "sendPhoto", form);
     } finally {
       rendered.free();
     }
@@ -187,18 +147,30 @@ export default {
       const update = await request.json();
       const message = update.message;
 
-      if (!message?.text) {
-        return new Response("OK");
-      }
+      if (!message?.text) return new Response("OK");
 
-      if (/^\/frame(?:@\w+)?(?:\s|$)/i.test(message.text)) {
-        await makeDemotivator(env.BOT_TOKEN, message);
+      const command = message.text.split(/\s+/)[0].split("@")[0];
+
+      if (command === "/start") {
+        await sendText(
+          env.BOT_TOKEN,
+          message.chat.id,
+          "Привет! Я бот-демотиватор.\n\nОтправь фото в группу, ответь на него командой /frame — и я сделаю демотиватор."
+        );
+      } else if (command === "/help") {
+        await sendText(
+          env.BOT_TOKEN,
+          message.chat.id,
+          "Команды:\n/start — запуск\n/help — помощь\n/frame — создать демотиватор (ответом на фото)"
+        );
+      } else if (command === "/frame") {
+        await makeFrame(env.BOT_TOKEN, message);
       }
 
       return new Response("OK");
     } catch (error) {
-      console.error(error);
-      return new Response("Error", { status: 200 });
+      console.error("BOT ERROR:", error);
+      return new Response("OK");
     }
   }
 };
