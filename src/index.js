@@ -2,18 +2,14 @@
 import { Resvg } from "@cf-wasm/resvg/workerd";
 
 const captions = [
-  ["ОЖИДАНИЕ", "А реальность даже не пыталась."],
-  ["МОИ ПЛАНЫ", "Но жизнь решила иначе."],
-  ["ГЕНИАЛЬНО", "Жаль, что только в теории."],
-  ["ПОЧТИ УСПЕХ", "Главное — не результат."],
-  ["КОГДА ВСЁ ПОД КОНТРОЛЕМ", "Но контролирует не тебя."],
-  ["НОВЫЙ ДЕНЬ", "Старые проблемы."],
-  ["Я ВСЁ ПРОДУМАЛ", "Кроме последствий."],
-  ["ПОБЕДА", "В параллельной вселенной."],
-  ["НАДЕЖДА", "Последней не выдержала."],
-  ["ПЛАН НА ДЕНЬ", "Пережить этот день."],
-  ["ЛЕГЕНДА", "Но только в собственных глазах."],
-  ["ВСЁ ИДЁТ ПО ПЛАНУ", "Просто план был плохой."]
+  "Ожидание было лучше реальности.",
+  "Главное — делать вид, что всё нормально.",
+  "Планы были хорошие. Жаль, что планы.",
+  "Когда хотел как лучше, а получилось как всегда.",
+  "Успех где-то рядом. Но не сегодня.",
+  "Жизнь — интересная штука. Особенно чужая.",
+  "Всё под контролем. Почти.",
+  "Зато будет что вспомнить."
 ];
 
 function escapeXml(value) {
@@ -26,6 +22,26 @@ function escapeXml(value) {
   })[c]);
 }
 
+function wrapText(text, maxLength = 38) {
+  const words = text.split(/\s+/);
+  const lines = [];
+  let line = "";
+
+  for (const word of words) {
+    if (!line) {
+      line = word;
+    } else if ((line + " " + word).length <= maxLength) {
+      line += " " + word;
+    } else {
+      lines.push(line);
+      line = word;
+    }
+  }
+
+  if (line) lines.push(line);
+  return lines.slice(0, 4);
+}
+
 function toBase64(bytes) {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192) {
@@ -35,13 +51,9 @@ function toBase64(bytes) {
 }
 
 async function tg(token, method, params = null) {
-  const options = params
-    ? { method: "POST", body: params }
-    : {};
-
   const response = await fetch(
     `https://api.telegram.org/bot${token}/${method}`,
-    options
+    params ? { method: "POST", body: params } : {}
   );
 
   const data = await response.json();
@@ -66,14 +78,14 @@ async function sendText(token, chatId, text, replyId) {
   return tg(token, "sendMessage", form);
 }
 
-async function makeFrame(token, message) {
+async function makeFrame(token, message, customText) {
   const original = message.reply_to_message;
 
   if (!original?.photo?.length) {
     await sendText(
       token,
       message.chat.id,
-      "Ответь командой /frame на фотографию.",
+      "Ответь командой /фрейм на фотографию.",
       message.message_id
     );
     return;
@@ -88,7 +100,6 @@ async function makeFrame(token, message) {
 
   const photo = original.photo[original.photo.length - 1];
 
-  // Получаем информацию о фотографии
   const file = await tg(
     token,
     "getFile",
@@ -96,10 +107,9 @@ async function makeFrame(token, message) {
   );
 
   if (!file.file_path) {
-    throw new Error("Telegram не вернул путь к фотографии");
+    throw new Error("Не удалось получить путь к фотографии");
   }
 
-  // Скачиваем оригинал
   const downloaded = await fetch(
     `https://api.telegram.org/file/bot${token}/${file.file_path}`
   );
@@ -111,12 +121,13 @@ async function makeFrame(token, message) {
   const bytes = new Uint8Array(await downloaded.arrayBuffer());
   const base64 = toBase64(bytes);
 
-  const me = await tg(token, "getMe");
-  const username = me.username ? `@${me.username}` : "Telegram Bot";
+  const captionText = customText ||
+    captions[Math.floor(Math.random() * captions.length)];
 
-  const caption = captions[
-    Math.floor(Math.random() * captions.length)
-  ];
+  const lines = wrapText(captionText);
+  const textSvg = lines.map((line, index) =>
+    `<tspan x="500" dy="${index === 0 ? 0 : 48}">${escapeXml(line)}</tspan>`
+  ).join("");
 
   const svg = `
   <svg xmlns="http://www.w3.org/2000/svg"
@@ -136,20 +147,18 @@ async function makeFrame(token, message) {
           text-anchor="middle"
           fill="white"
           font-family="Arial, sans-serif"
-          font-size="55"
-          font-weight="bold">${escapeXml(caption[0])}</text>
-
-    <text x="500" y="1090"
-          text-anchor="middle"
-          fill="white"
-          font-family="Arial, sans-serif"
-          font-size="30">${escapeXml(caption[1])}</text>
+          font-size="38"
+          font-weight="bold">
+      ${textSvg}
+    </text>
 
     <text x="500" y="1200"
           text-anchor="middle"
           fill="#999"
           font-family="Arial, sans-serif"
-          font-size="24">${escapeXml(username)}</text>
+          font-size="24">
+      DEMOTIVATOR
+    </text>
   </svg>`;
 
   const resvg = await Resvg.async(svg);
@@ -204,24 +213,28 @@ export default {
       if (!message) return new Response("OK");
 
       if (message.text) {
-        const command = message.text
-          .split(/\s+/)[0]
-          .split("@")[0];
+        const commandText = message.text.trim();
 
-        if (command === "/start") {
+        const match = commandText.match(
+          /^\/(?:фрейм|frame)(?:@\w+)?(?:\s+([\s\S]*))?$/i
+        );
+
+        if (match) {
+          const customText = (match[1] || "").trim();
+
+          await makeFrame(env.BOT_TOKEN, message, customText);
+        } else if (/^\/start(?:@\w+)?$/i.test(commandText)) {
           await sendText(
             env.BOT_TOKEN,
             message.chat.id,
-            "Привет! Я бот-демотиватор.\n\nОтправь фото в группу и ответь на него командой /frame."
+            "Привет! Ответь на фотографию командой /фрейм.\n\nБез текста — придумаю подпись сам.\nС текстом — поставлю именно твой текст."
           );
-        } else if (command === "/help") {
+        } else if (/^\/help(?:@\w+)?$/i.test(commandText)) {
           await sendText(
             env.BOT_TOKEN,
             message.chat.id,
-            "Команды:\n/start — запуск\n/help — помощь\n/frame — создать демотиватор (ответом на фото)"
+            "Ответь на фотографию:\n/фрейм — случайная подпись\n/фрейм твой текст — твоя подпись"
           );
-        } else if (command === "/frame") {
-          await makeFrame(env.BOT_TOKEN, message);
         }
       }
 
@@ -234,11 +247,12 @@ export default {
           await sendText(
             env.BOT_TOKEN,
             message.chat.id,
-            `Не удалось создать демотиватор: ${String(error.message || error).slice(0, 300)}`,
+            "Ошибка создания фрейма: " +
+              String(error.message || error).slice(0, 300),
             message.message_id
           );
         } catch (sendError) {
-          console.error("ERROR SENDING MESSAGE:", sendError);
+          console.error("SEND ERROR:", sendError);
         }
       }
 
